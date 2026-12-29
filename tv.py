@@ -527,10 +527,11 @@ class Show:
 
     def __init__(self, data):
         self.data, self.i, self.screen, self.key, self.buf = data, -1, None, None, None
-        line = Image.new('L', (1, H))
+        line = Image.new('1', (1, H))
         for y in range(H):  # linhas de varredura: 10% mais escuro em metade das linhas
-            line.putpixel((0, y), 230 if (y / S) % 2 < 1 else 255)
-        self.scan = Image.merge('RGB', [line.resize((W, H))] * 3)
+            line.putpixel((0, y), (y / S) % 2 >= 1)
+        self.light = line.resize((W, H))  # mascara das linhas que nao escurecem
+        self.dark = [v * 230 // 255 for v in range(256)] * 3
 
     def next(self, t):
         for _ in self.ORDER:
@@ -577,8 +578,9 @@ class Show:
                 im.paste(full.crop(box), box)
             else:
                 text(im, 242.8, 614.5, msg)
-        im = ImageChops.multiply(im, self.scan)
-        self.key, self.image, self.buf = key, im, im.tobytes()
+        out = im.point(self.dark)  # tabela + mascara: mesmos pixels de ImageChops.multiply, com menos CPU
+        out.paste(im, (0, 0), self.light)
+        self.key, self.image, self.buf = key, out, out.tobytes()
         return self.buf
 
 
