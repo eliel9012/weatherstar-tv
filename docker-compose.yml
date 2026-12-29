@@ -1,0 +1,20 @@
+services:
+  weatherstar:
+    build: .
+    container_name: weatherstar-tv
+    restart: unless-stopped
+    mem_limit: 300m
+    devices:                              # GPU AMD/Intel (VAAPI). Sem ela, apague estas duas linhas.
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    environment:
+      TZ: America/Sao_Paulo
+      CITY: "São Paulo"
+      LAT: "-23.5475"
+      LON: "-46.6361"
+      PUBLIC_BASE: "http://localhost:8097"  # endereço que o seu player enxerga
+    volumes:
+      - ./music:/music:ro
+    tmpfs:
+      - /hls
+    ports:
+      - "8097:8097"
