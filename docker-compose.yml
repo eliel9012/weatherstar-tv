@@ -4,7 +4,7 @@ services:
     container_name: weatherstar-tv
     restart: unless-stopped
     mem_limit: 300m
-    devices:                              # GPU AMD/Intel (VAAPI). Sem ela, apague estas duas linhas.
+    devices:                              # GPU AMD (VAAPI). Sem ela, apague estas duas linhas: a CPU codifica. A imagem nao traz driver Intel.
       - /dev/dri/renderD128:/dev/dri/renderD128
     environment:
       TZ: America/Sao_Paulo
