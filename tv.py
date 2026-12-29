@@ -199,28 +199,34 @@ def width(s, name, px):
     return sum(rnd(small.getlength(c)) for c in s) * S  # o navegador arredonda o avanco de cada letra
 
 
-def text(im, x, y, s, name='Star4000', px=32, color=WHITE, align='l', bold=False):
-    """y = topo da caixa de texto; x = esquerda, centro ou direita conforme align."""
-    s = str(s)
+@functools.lru_cache(16)  # basta para os textos que se repetem de um quadro para o outro; mais que isso so gasta RAM
+def masks(s, name, px, bold, fx):
+    """Letras e sombra prontas para colar; fx = fracao de pixel da posicao x. Nao altere as imagens devolvidas."""
     big, small = font(name, px)
-    w = width(s, name, px)
-    x -= {'l': 0, 'c': w / 2, 'r': w}[align]
     pad = 8
     asc = big.getmetrics()[0]
-    m = Image.new('L', (int(w) + 2 * pad + 12, asc + big.getmetrics()[1] + 2 * pad))
+    m = Image.new('L', (int(width(s, name, px)) + 2 * pad + 12, asc + big.getmetrics()[1] + 2 * pad))
     d = ImageDraw.Draw(m)
-    fx = x - math.floor(x)
     for c in s:
         d.text((pad + fx, pad + asc), c, 255, big, anchor='ls')
         fx += rnd(small.getlength(c)) * S
     if bold:
         m = ImageChops.lighter(m, ImageChops.lighter(ImageChops.offset(m, 1, 0), ImageChops.offset(m, 2, 0)))
-    ox, oy = math.floor(x) - pad, math.floor(y) - pad
-    sh = m
-    for dx, dy in ((-2, -2), (0, -2), (2, -2), (2, 0), (2, 2), (0, 2), (-2, 2), (-2, 0), (4, 4)):
-        sh = ImageChops.lighter(sh, ImageChops.offset(m, dx, dy))
-    im.paste((0, 0, 0), (ox, oy), sh)
-    im.paste(color, (ox, oy), m)
+    sh = m  # contorno de 2 px nas 8 direcoes (um eixo de cada vez) e sombra em (4, 4)
+    for dx, dy in ((2, 0), (0, 2)):
+        sh = ImageChops.lighter(sh, ImageChops.lighter(ImageChops.offset(sh, dx, dy), ImageChops.offset(sh, -dx, -dy)))
+    return m, ImageChops.lighter(sh, ImageChops.offset(m, 4, 4))
+
+
+def text(im, x, y, s, name='Star4000', px=32, color=WHITE, align='l', bold=False):
+    """y = topo da caixa de texto; x = esquerda, centro ou direita conforme align."""
+    s = str(s)
+    w = width(s, name, px)
+    x -= {'l': 0, 'c': w / 2, 'r': w}[align]
+    m, sh = masks(s, name, px, bold, x - math.floor(x))
+    pos = math.floor(x) - 8, math.floor(y) - 8
+    im.paste((0, 0, 0), pos, sh)
+    im.paste(color, pos, m)
 
 
 @functools.lru_cache(24)
@@ -521,10 +527,11 @@ class Show:
 
     def __init__(self, data):
         self.data, self.i, self.screen, self.key, self.buf = data, -1, None, None, None
-        line = Image.new('L', (1, H))
+        line = Image.new('1', (1, H))
         for y in range(H):  # linhas de varredura: 10% mais escuro em metade das linhas
-            line.putpixel((0, y), 230 if (y / S) % 2 < 1 else 255)
-        self.scan = Image.merge('RGB', [line.resize((W, H))] * 3)
+            line.putpixel((0, y), (y / S) % 2 >= 1)
+        self.light = line.resize((W, H))  # mascara das linhas que nao escurecem
+        self.dark = [v * 230 // 255 for v in range(256)] * 3
 
     def next(self, t):
         for _ in self.ORDER:
@@ -540,7 +547,7 @@ class Show:
         self.screen = None
 
     def frame(self, t):
-        """Devolve o quadro em RGB; so redesenha quando algo na tela mudou."""
+        """Devolve o quadro em RGBX (4 bytes por pixel, como a GPU recebe); so redesenha quando algo na tela mudou."""
         if self.screen is None or t - self.t0 >= self.screen.seconds:
             self.next(t)
         n, s = now(), self.screen
@@ -549,7 +556,7 @@ class Show:
             if key != self.key:
                 im = Image.new('RGB', (W, H), (32, 0, 87))
                 text(im, W / 2, 300, 'Carregando dados do tempo' + '.' * (n.second % 4), color=YELLOW, align='c')
-                self.key, self.image, self.buf = key, im, im.tobytes()
+                self.key, self.image, self.buf = key, im, im.tobytes('raw', 'RGBX')
             return self.buf
         st = s.state(t - self.t0)
         tick = (int(t / 4), min(3, int(t % 4 * FPS) + 1)) if s.ticker and self.data.fc else None
@@ -571,8 +578,9 @@ class Show:
                 im.paste(full.crop(box), box)
             else:
                 text(im, 242.8, 614.5, msg)
-        im = ImageChops.multiply(im, self.scan)
-        self.key, self.image, self.buf = key, im, im.tobytes()
+        out = im.point(self.dark)  # tabela + mascara: mesmos pixels de ImageChops.multiply, com menos CPU
+        out.paste(im, (0, 0), self.light)
+        self.key, self.image, self.buf = key, out, out.tobytes('raw', 'RGBX')
         return self.buf
 
 
@@ -589,15 +597,18 @@ def ffmpeg():
     else:
         audio = ['-re', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']
     va = ['-init_hw_device', 'vaapi=va:/dev/dri/renderD128', '-filter_hw_device', 'va']
-    ok = os.path.exists('/dev/dri/renderD128') and subprocess.run(
-        ['ffmpeg', '-v', 'error', *va, '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=0.2', '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi',
-         '-f', 'null', '-'], stderr=subprocess.DEVNULL).returncode == 0
-    enc = ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CBR'] if ok else \
+    # RGB -> NV12 na GPU (bem mais leve); se o driver nao souber converter, na CPU; sem VAAPI, libx264.
+    # O Mesa converte sempre em BT.709, por isso a matriz e pedida e marcada no video.
+    gpu = 'hwupload,scale_vaapi=format=nv12:out_range=tv:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709'
+    vf = next((f for f in (gpu, 'format=nv12,hwupload') if os.path.exists('/dev/dri/renderD128') and subprocess.run(
+        ['ffmpeg', '-v', 'error', *va, '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=0.2', '-vf', f'format=rgb0,{f}', '-c:v', 'h264_vaapi',
+         '-f', 'null', '-'], stderr=subprocess.DEVNULL).returncode == 0), None)
+    enc = ['-vf', vf, '-c:v', 'h264_vaapi', '-rc_mode', 'CBR'] if vf else \
           ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p']
-    log('codificador:', 'h264_vaapi' if ok else 'libx264')
+    log('codificador:', 'h264_vaapi' if vf else 'libx264', '(cor na GPU)' if vf == gpu else '(cor na CPU)')
     return subprocess.Popen(
-        ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *(va if ok else []),
-         '-thread_queue_size', '8', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-video_size', f'{W}x{H}', '-framerate', str(FPS), '-i', 'pipe:0',
+        ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *(va if vf else []),
+         '-thread_queue_size', '8', '-f', 'rawvideo', '-pix_fmt', 'rgb0', '-video_size', f'{W}x{H}', '-framerate', str(FPS), '-i', 'pipe:0',
          '-thread_queue_size', '64', *audio, '-map', '0:v', '-map', '1:a', *enc, '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k',
          '-g', str(FPS * 2), '-af', 'aresample=48000:async=1000', '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
          '-f', 'hls', '-hls_time', '2', '-hls_list_size', '10', '-hls_flags', 'delete_segments+omit_endlist+independent_segments',
