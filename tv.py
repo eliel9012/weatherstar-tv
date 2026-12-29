@@ -199,28 +199,34 @@ def width(s, name, px):
     return sum(rnd(small.getlength(c)) for c in s) * S  # o navegador arredonda o avanco de cada letra
 
 
-def text(im, x, y, s, name='Star4000', px=32, color=WHITE, align='l', bold=False):
-    """y = topo da caixa de texto; x = esquerda, centro ou direita conforme align."""
-    s = str(s)
+@functools.lru_cache(16)  # basta para os textos que se repetem de um quadro para o outro; mais que isso so gasta RAM
+def masks(s, name, px, bold, fx):
+    """Letras e sombra prontas para colar; fx = fracao de pixel da posicao x. Nao altere as imagens devolvidas."""
     big, small = font(name, px)
-    w = width(s, name, px)
-    x -= {'l': 0, 'c': w / 2, 'r': w}[align]
     pad = 8
     asc = big.getmetrics()[0]
-    m = Image.new('L', (int(w) + 2 * pad + 12, asc + big.getmetrics()[1] + 2 * pad))
+    m = Image.new('L', (int(width(s, name, px)) + 2 * pad + 12, asc + big.getmetrics()[1] + 2 * pad))
     d = ImageDraw.Draw(m)
-    fx = x - math.floor(x)
     for c in s:
         d.text((pad + fx, pad + asc), c, 255, big, anchor='ls')
         fx += rnd(small.getlength(c)) * S
     if bold:
         m = ImageChops.lighter(m, ImageChops.lighter(ImageChops.offset(m, 1, 0), ImageChops.offset(m, 2, 0)))
-    ox, oy = math.floor(x) - pad, math.floor(y) - pad
-    sh = m
-    for dx, dy in ((-2, -2), (0, -2), (2, -2), (2, 0), (2, 2), (0, 2), (-2, 2), (-2, 0), (4, 4)):
-        sh = ImageChops.lighter(sh, ImageChops.offset(m, dx, dy))
-    im.paste((0, 0, 0), (ox, oy), sh)
-    im.paste(color, (ox, oy), m)
+    sh = m  # contorno de 2 px nas 8 direcoes (um eixo de cada vez) e sombra em (4, 4)
+    for dx, dy in ((2, 0), (0, 2)):
+        sh = ImageChops.lighter(sh, ImageChops.lighter(ImageChops.offset(sh, dx, dy), ImageChops.offset(sh, -dx, -dy)))
+    return m, ImageChops.lighter(sh, ImageChops.offset(m, 4, 4))
+
+
+def text(im, x, y, s, name='Star4000', px=32, color=WHITE, align='l', bold=False):
+    """y = topo da caixa de texto; x = esquerda, centro ou direita conforme align."""
+    s = str(s)
+    w = width(s, name, px)
+    x -= {'l': 0, 'c': w / 2, 'r': w}[align]
+    m, sh = masks(s, name, px, bold, x - math.floor(x))
+    pos = math.floor(x) - 8, math.floor(y) - 8
+    im.paste((0, 0, 0), pos, sh)
+    im.paste(color, pos, m)
 
 
 @functools.lru_cache(24)
