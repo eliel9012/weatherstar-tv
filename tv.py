@@ -547,7 +547,7 @@ class Show:
         self.screen = None
 
     def frame(self, t):
-        """Devolve o quadro em RGB; so redesenha quando algo na tela mudou."""
+        """Devolve o quadro em RGBX (4 bytes por pixel, como a GPU recebe); so redesenha quando algo na tela mudou."""
         if self.screen is None or t - self.t0 >= self.screen.seconds:
             self.next(t)
         n, s = now(), self.screen
@@ -556,7 +556,7 @@ class Show:
             if key != self.key:
                 im = Image.new('RGB', (W, H), (32, 0, 87))
                 text(im, W / 2, 300, 'Carregando dados do tempo' + '.' * (n.second % 4), color=YELLOW, align='c')
-                self.key, self.image, self.buf = key, im, im.tobytes()
+                self.key, self.image, self.buf = key, im, im.tobytes('raw', 'RGBX')
             return self.buf
         st = s.state(t - self.t0)
         tick = (int(t / 4), min(3, int(t % 4 * FPS) + 1)) if s.ticker and self.data.fc else None
@@ -580,7 +580,7 @@ class Show:
                 text(im, 242.8, 614.5, msg)
         out = im.point(self.dark)  # tabela + mascara: mesmos pixels de ImageChops.multiply, com menos CPU
         out.paste(im, (0, 0), self.light)
-        self.key, self.image, self.buf = key, out, out.tobytes()
+        self.key, self.image, self.buf = key, out, out.tobytes('raw', 'RGBX')
         return self.buf
 
 
@@ -597,15 +597,18 @@ def ffmpeg():
     else:
         audio = ['-re', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']
     va = ['-init_hw_device', 'vaapi=va:/dev/dri/renderD128', '-filter_hw_device', 'va']
-    ok = os.path.exists('/dev/dri/renderD128') and subprocess.run(
-        ['ffmpeg', '-v', 'error', *va, '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=0.2', '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi',
-         '-f', 'null', '-'], stderr=subprocess.DEVNULL).returncode == 0
-    enc = ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CBR'] if ok else \
+    # RGB -> NV12 na GPU (bem mais leve); se o driver nao souber converter, na CPU; sem VAAPI, libx264.
+    # O Mesa converte sempre em BT.709, por isso a matriz e pedida e marcada no video.
+    gpu = 'hwupload,scale_vaapi=format=nv12:out_range=tv:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709'
+    vf = next((f for f in (gpu, 'format=nv12,hwupload') if os.path.exists('/dev/dri/renderD128') and subprocess.run(
+        ['ffmpeg', '-v', 'error', *va, '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=0.2', '-vf', f'format=rgb0,{f}', '-c:v', 'h264_vaapi',
+         '-f', 'null', '-'], stderr=subprocess.DEVNULL).returncode == 0), None)
+    enc = ['-vf', vf, '-c:v', 'h264_vaapi', '-rc_mode', 'CBR'] if vf else \
           ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p']
-    log('codificador:', 'h264_vaapi' if ok else 'libx264')
+    log('codificador:', 'h264_vaapi' if vf else 'libx264', '(cor na GPU)' if vf == gpu else '(cor na CPU)')
     return subprocess.Popen(
-        ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *(va if ok else []),
-         '-thread_queue_size', '8', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-video_size', f'{W}x{H}', '-framerate', str(FPS), '-i', 'pipe:0',
+        ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *(va if vf else []),
+         '-thread_queue_size', '8', '-f', 'rawvideo', '-pix_fmt', 'rgb0', '-video_size', f'{W}x{H}', '-framerate', str(FPS), '-i', 'pipe:0',
          '-thread_queue_size', '64', *audio, '-map', '0:v', '-map', '1:a', *enc, '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k',
          '-g', str(FPS * 2), '-af', 'aresample=48000:async=1000', '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
          '-f', 'hls', '-hls_time', '2', '-hls_list_size', '10', '-hls_flags', 'delete_segments+omit_endlist+independent_segments',
